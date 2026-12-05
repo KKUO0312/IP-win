@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -899,32 +900,90 @@ namespace ConnectivityWidget
             };
         }
 
-        private Drawing.Icon CreateTrayIconImage()
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool DestroyIcon(IntPtr handle);
+
+        private Drawing.Icon _currentTrayIcon;
+
+        private Drawing.Icon CreateTrayIconImage(Drawing.Color accent)
         {
-            using (var bmp = new Drawing.Bitmap(32, 32))
+            using (var bmp = new Drawing.Bitmap(32, 32, Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (var g = Drawing.Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = Drawing.Drawing2D.PixelOffsetMode.HighQuality;
                 g.Clear(Drawing.Color.Transparent);
-                using (var bg = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 34, 37, 36)))
-                using (var border = new Drawing.Pen(Drawing.Color.FromArgb(255, 70, 78, 74), 2f))
+
+                using (var path = new Drawing.Drawing2D.GraphicsPath())
                 {
-                    g.FillEllipse(bg, 2, 2, 28, 28);
-                    g.DrawEllipse(border, 2, 2, 28, 28);
+                    float x = 2f, y = 2f, w = 28f, h = 28f, r = 7f, d = r * 2f;
+                    path.AddArc(x, y, d, d, 180, 90);
+                    path.AddArc(x + w - d, y, d, d, 270, 90);
+                    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+                    path.AddArc(x, y + h - d, d, d, 90, 90);
+                    path.CloseFigure();
+
+                    using (var bg = new Drawing.Drawing2D.LinearGradientBrush(
+                        new Drawing.RectangleF(x, y, w, h),
+                        Drawing.Color.FromArgb(255, 34, 42, 41),
+                        Drawing.Color.FromArgb(255, 16, 20, 21), 90f))
+                    using (var rim = new Drawing.Pen(Drawing.Color.FromArgb(190, accent.R, accent.G, accent.B), 1.4f))
+                    {
+                        g.FillPath(bg, path);
+                        g.DrawPath(rim, path);
+                    }
                 }
-                using (var dot = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 16, 185, 129)))
+
+                float cx = 16f, cy = 16.5f;
+                using (var pOuter = new Drawing.Pen(Drawing.Color.FromArgb(220, 56, 189, 248), 2.1f))
+                using (var pInner = new Drawing.Pen(Drawing.Color.FromArgb(235, accent.R, accent.G, accent.B), 1.9f))
                 {
-                    g.FillEllipse(dot, 10, 10, 12, 12);
+                    pOuter.StartCap = Drawing.Drawing2D.LineCap.Round;
+                    pOuter.EndCap = Drawing.Drawing2D.LineCap.Round;
+                    pInner.StartCap = Drawing.Drawing2D.LineCap.Round;
+                    pInner.EndCap = Drawing.Drawing2D.LineCap.Round;
+                    g.DrawArc(pOuter, cx - 9.5f, cy - 9.5f, 19f, 19f, 215, 110);
+                    g.DrawArc(pOuter, cx - 9.5f, cy - 9.5f, 19f, 19f, 35, 110);
+                    g.DrawArc(pInner, cx - 5.8f, cy - 5.8f, 11.6f, 11.6f, 220, 100);
+                    g.DrawArc(pInner, cx - 5.8f, cy - 5.8f, 11.6f, 11.6f, 40, 100);
                 }
-                return Drawing.Icon.FromHandle(bmp.GetHicon());
+
+                using (var dot = new Drawing.SolidBrush(accent))
+                {
+                    g.FillEllipse(dot, cx - 2.8f, cy - 2.8f, 5.6f, 5.6f);
+                }
+
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    return (Drawing.Icon)Drawing.Icon.FromHandle(hIcon).Clone();
+                }
+                finally
+                {
+                    DestroyIcon(hIcon);
+                }
             }
+        }
+
+        private void UpdateTrayStatusIcon(int okCount, int totalCount)
+        {
+            if (_trayIcon == null) return;
+            Drawing.Color accent = okCount == totalCount
+                ? Drawing.Color.FromArgb(255, 16, 185, 129)
+                : (okCount > 0 ? Drawing.Color.FromArgb(255, 245, 158, 11) : Drawing.Color.FromArgb(255, 248, 113, 113));
+            var old = _currentTrayIcon;
+            _currentTrayIcon = CreateTrayIconImage(accent);
+            _trayIcon.Icon = _currentTrayIcon;
+            _trayIcon.Text = string.Format("连通性测试 ({0}/{1} 连通)", okCount, totalCount);
+            if (old != null) old.Dispose();
         }
 
         private void BuildTrayIcon()
         {
+            _currentTrayIcon = CreateTrayIconImage(Drawing.Color.FromArgb(255, 16, 185, 129));
             _trayIcon = new WinForms.NotifyIcon
             {
-                Icon = CreateTrayIconImage(),
+                Icon = _currentTrayIcon,
                 Text = "连通性测试",
                 Visible = true
             };
@@ -1102,6 +1161,8 @@ namespace ConnectivityWidget
                 }
 
                 UpdateFooterText();
+                int okCnt = results.Count(x => x.Ok);
+                UpdateTrayStatusIcon(okCnt, results.Length);
             }
             finally
             {

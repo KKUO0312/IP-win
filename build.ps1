@@ -2,6 +2,7 @@ $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $ref = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
 
 & $csc /nologo /target:winexe /optimize+ `
+  /win32icon:"$PSScriptRoot\app.ico" `
   /out:"$PSScriptRoot\ConnectivityWidget.exe" `
   /r:"$ref\WPF\PresentationCore.dll" `
   /r:"$ref\WPF\PresentationFramework.dll" `
