@@ -1187,47 +1187,104 @@ namespace ConnectivityWidget
             return "--";
         }
 
-        private async Task<Tuple<string, string, string>> QueryOpenClashHostAsync(string host)
+        private async Task<string> FetchConnectionsJsonAsync()
         {
-            if (string.IsNullOrEmpty(_openClashUrl)) return null;
-            try
+            if (!string.IsNullOrEmpty(_openClashUrl))
             {
-                using (var req = new HttpRequestMessage(HttpMethod.Get, _openClashUrl + "/connections"))
+                try
                 {
-                    if (!string.IsNullOrEmpty(_openClashSecret))
-                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _openClashSecret);
-                    using (var resp = await Http.SendAsync(req))
+                    using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500)))
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, _openClashUrl + "/connections"))
                     {
-                        if (!resp.IsSuccessStatusCode) return null;
-                        var json = await resp.Content.ReadAsStringAsync();
-                        var js = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
-                        var root = js.Deserialize<Dictionary<string, object>>(json);
-                        if (root == null || !root.ContainsKey("connections")) return null;
-                        var conns = root["connections"] as System.Collections.ArrayList;
-                        if (conns == null) return null;
-
-                        for (int i = conns.Count - 1; i >= 0; i--)
+                        if (!string.IsNullOrEmpty(_openClashSecret))
+                            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _openClashSecret);
+                        using (var resp = await Http.SendAsync(req, cts.Token))
                         {
-                            var c = conns[i] as Dictionary<string, object>;
-                            if (c == null) continue;
-                            var meta = c.ContainsKey("metadata") ? c["metadata"] as Dictionary<string, object> : null;
-                            if (meta == null) continue;
-                            var h = meta.ContainsKey("host") && meta["host"] != null ? meta["host"].ToString() : "";
-                            if (string.Equals(h, host, StringComparison.OrdinalIgnoreCase))
+                            if (resp.IsSuccessStatusCode)
                             {
-                                string remoteDest = meta.ContainsKey("remoteDestination") && meta["remoteDestination"] != null ? meta["remoteDestination"].ToString() : "";
-                                var chainsObj = c.ContainsKey("chains") ? c["chains"] as System.Collections.ArrayList : null;
-                                var chainList = new List<string>();
-                                if (chainsObj != null)
-                                {
-                                    foreach (var ch in chainsObj) if (ch != null) chainList.Add(ch.ToString());
-                                }
-                                string node = chainList.Count > 0 ? chainList[0] : "";
-                                chainList.Reverse();
-                                string chainStr = string.Join(" -> ", chainList);
-                                return Tuple.Create(node, chainStr, remoteDest);
+                                var raw = await resp.Content.ReadAsStringAsync();
+                                if (!string.IsNullOrEmpty(raw)) return raw;
                             }
                         }
+                    }
+                }
+                catch { }
+            }
+
+            return await Task.Run(() =>
+            {
+                try
+                {
+                    var allPipes = Directory.GetFiles(@"\\.\pipe\");
+                    foreach (var fullPipe in allPipes)
+                    {
+                        var pipeName = fullPipe.Substring(@"\\.\pipe\".Length);
+                        if (!pipeName.StartsWith("verge-mihomo-", StringComparison.OrdinalIgnoreCase)) continue;
+                        try
+                        {
+                            using (var np = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut))
+                            {
+                                np.Connect(1200);
+                                var reqBytes = System.Text.Encoding.ASCII.GetBytes("GET /connections HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                                np.Write(reqBytes, 0, reqBytes.Length);
+                                using (var sr = new StreamReader(np, System.Text.Encoding.UTF8))
+                                {
+                                    var raw = sr.ReadToEnd();
+                                    int first = raw.IndexOf('{');
+                                    int last = raw.LastIndexOf('}');
+                                    if (first >= 0 && last > first)
+                                    {
+                                        return raw.Substring(first, last - first + 1);
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                return null;
+            });
+        }
+
+        private async Task<Tuple<string, string, string>> QueryOpenClashHostAsync(string host)
+        {
+            try
+            {
+                var json = await FetchConnectionsJsonAsync();
+                if (string.IsNullOrEmpty(json)) return null;
+
+                int first = json.IndexOf('{');
+                int last = json.LastIndexOf('}');
+                if (first < 0 || last <= first) return null;
+                json = json.Substring(first, last - first + 1);
+
+                var js = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                var root = js.Deserialize<Dictionary<string, object>>(json);
+                if (root == null || !root.ContainsKey("connections")) return null;
+                var conns = root["connections"] as System.Collections.ArrayList;
+                if (conns == null) return null;
+
+                for (int i = conns.Count - 1; i >= 0; i--)
+                {
+                    var c = conns[i] as Dictionary<string, object>;
+                    if (c == null) continue;
+                    var meta = c.ContainsKey("metadata") ? c["metadata"] as Dictionary<string, object> : null;
+                    if (meta == null) continue;
+                    var h = meta.ContainsKey("host") && meta["host"] != null ? meta["host"].ToString() : "";
+                    if (string.Equals(h, host, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string remoteDest = meta.ContainsKey("remoteDestination") && meta["remoteDestination"] != null ? meta["remoteDestination"].ToString() : "";
+                        var chainsObj = c.ContainsKey("chains") ? c["chains"] as System.Collections.ArrayList : null;
+                        var chainList = new List<string>();
+                        if (chainsObj != null)
+                        {
+                            foreach (var ch in chainsObj) if (ch != null) chainList.Add(ch.ToString());
+                        }
+                        string node = chainList.Count > 0 ? chainList[0] : "";
+                        chainList.Reverse();
+                        string chainStr = string.Join(" -> ", chainList);
+                        return Tuple.Create(node, chainStr, remoteDest);
                     }
                 }
             }
